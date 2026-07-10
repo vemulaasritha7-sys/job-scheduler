@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Job Scheduler Dashboard</title>
+<style>
+  :root { --blue:#2C5F8A; --bg:#F6F8FA; --border:#E1E5E9; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:var(--bg); color:#1a1a1a; }
+  header { background:var(--blue); color:white; padding:16px 24px; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:18px; margin:0; }
+  #login { max-width:360px; margin:80px auto; background:white; padding:24px; border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.1); }
+  #login input { width:100%; padding:8px; margin:6px 0 14px; border:1px solid var(--border); border-radius:4px; }
+  #login button { width:100%; padding:10px; background:var(--blue); color:white; border:none; border-radius:4px; cursor:pointer; }
+  main { display:none; padding:24px; max-width:1100px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns: repeat(4, 1fr); gap:12px; margin-bottom:24px; }
+  .card { background:white; border:1px solid var(--border); border-radius:8px; padding:14px; }
+  .card .num { font-size:26px; font-weight:700; color:var(--blue); }
+  .card .label { font-size:12px; color:#666; text-transform:uppercase; letter-spacing:.04em; }
+  table { width:100%; border-collapse:collapse; background:white; border-radius:8px; overflow:hidden; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); font-size:13px; }
+  th { background:#F0F3F6; }
+  section { margin-bottom:28px; }
+  h2 { font-size:15px; color:var(--blue); }
+  .status { padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; }
+  .status-queued{background:#FFF3D6;color:#8a6d00;} .status-running{background:#E4F7E4;color:#1b5e20;}
+  .status-completed{background:#E8F0FE;color:#1a4a8a;} .status-dead,.status-failed{background:#FDEAEA;color:#b71c1c;}
+  .status-claimed{background:#F3E8FD;color:#6a1b9a;} .status-scheduled{background:#eee;color:#555;}
+  .err { color:#b71c1c; font-size:13px; margin-top:8px; }
+  button.small { padding:4px 10px; font-size:12px; border:1px solid var(--blue); background:white; color:var(--blue); border-radius:4px; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <h2>Job Scheduler — Sign in</h2>
+  <input id="email" placeholder="email" value="demo@example.com" />
+  <input id="password" type="password" placeholder="password" value="demo1234" />
+  <button onclick="login()">Sign in</button>
+  <div class="err" id="loginErr"></div>
+</div>
+
+<main id="main">
+  <header>
+    <h1>Job Scheduler Dashboard</h1>
+    <span id="whoami"></span>
+  </header>
+  <div style="padding:0 24px">
+    <div class="grid" id="metricCards"></div>
+
+    <section>
+      <h2>Queues</h2>
+      <table><thead><tr><th>Name</th><th>Priority</th><th>Concurrency</th><th>Backlog</th><th>Running</th><th>Paused</th></tr></thead>
+      <tbody id="queuesBody"></tbody></table>
+    </section>
+
+    <section>
+      <h2>Workers</h2>
+      <table><thead><tr><th>Host</th><th>Status</th><th>Active Jobs</th><th>Last Heartbeat</th></tr></thead>
+      <tbody id="workersBody"></tbody></table>
+    </section>
+
+    <section>
+      <h2>Recent Jobs</h2>
+      <table><thead><tr><th>Type</th><th>Status</th><th>Attempts</th><th>Run At</th><th>Updated</th><th></th></tr></thead>
+      <tbody id="jobsBody"></tbody></table>
+    </section>
+  </div>
+</main>
+
+<script>
+const API = "";
+let token = localStorage_ok() ? null : null; // avoid actual localStorage; kept in memory only
+let mem = { token: null };
+
+function localStorage_ok(){ return false; } // artifacts/dashboards here never use browser storage
+
+async function login() {
+  const email = document.getElementById("email").value;
+  const password = document.getElementById("password").value;
+  try {
+    const res = await fetch(API + "/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || "Login failed");
+    mem.token = data.token;
+    document.getElementById("login").style.display = "none";
+    document.getElementById("main").style.display = "block";
+    document.getElementById("whoami").textContent = data.user.email;
+    refreshAll();
+    setInterval(refreshAll, 4000);
+  } catch (err) {
+    document.getElementById("loginErr").textContent = err.message;
+  }
+}
+
+async function api(path) {
+  const res = await fetch(API + path, { headers: { Authorization: "Bearer " + mem.token } });
+  return res.json();
+}
+
+function statusBadge(s) { return `<span class="status status-${s}">${s}</span>`; }
+
+async function refreshAll() {
+  const metrics = await api("/metrics");
+  const cards = [
+    ["Queued", metrics.statusCounts.queued || 0],
+    ["Running", metrics.statusCounts.running || 0],
+    ["Completed (1h)", metrics.completedLastHour],
+    ["Dead Letter", metrics.deadLetterCount],
+  ];
+  document.getElementById("metricCards").innerHTML = cards.map(([label, num]) =>
+    `<div class="card"><div class="num">${num}</div><div class="label">${label}</div></div>`
+  ).join("");
+
+  const workers = (await api("/workers")).data;
+  document.getElementById("workersBody").innerHTML = workers.map(w =>
+    `<tr><td>${w.hostname}</td><td>${statusBadge(w.status)}</td><td>${w.active_jobs ?? 0}</td><td>${new Date(w.last_heartbeat_at).toLocaleTimeString()}</td></tr>`
+  ).join("") || `<tr><td colspan="4">No workers registered yet — start one with <code>npm run worker</code></td></tr>`;
+
+  const projects = (await api("/projects")).data;
+  let allQueues = [], allJobs = [];
+  for (const proj of projects) {
+    const queues = (await api(`/projects/${proj.id}/queues`)).data;
+    allQueues = allQueues.concat(queues);
+    for (const q of queues) {
+      const jobs = (await api(`/queues/${q.id}/jobs?limit=10`)).data;
+      allJobs = allJobs.concat(jobs);
+    }
+  }
+
+  document.getElementById("queuesBody").innerHTML = allQueues.map(q =>
+    `<tr><td>${q.name}</td><td>${q.priority}</td><td>${q.concurrency_limit}</td><td>${q.backlog}</td><td>${q.running_count}</td><td>${q.is_paused ? "Yes" : "No"}</td></tr>`
+  ).join("") || `<tr><td colspan="6">No queues yet</td></tr>`;
+
+  allJobs.sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
+  document.getElementById("jobsBody").innerHTML = allJobs.slice(0, 20).map(j =>
+    `<tr><td>${j.type}</td><td>${statusBadge(j.status)}</td><td>${j.attempts}</td><td>${new Date(j.run_at).toLocaleTimeString()}</td><td>${new Date(j.updated_at).toLocaleTimeString()}</td>
+     <td>${(j.status==='dead'||j.status==='failed') ? `<button class="small" onclick="retryJob('${j.id}')">Retry</button>` : ""}</td></tr>`
+  ).join("") || `<tr><td colspan="6">No jobs yet</td></tr>`;
+}
+
+async function retryJob(id) {
+  await fetch(API + `/jobs/${id}/retry`, { method: "POST", headers: { Authorization: "Bearer " + mem.token } });
+  refreshAll();
+}
+</script>
+</body>
+</html>
